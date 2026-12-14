@@ -1,5 +1,5 @@
 // Offline-Cache. Bei jeder Änderung an den App-Dateien CACHE hochzählen.
-const CACHE = "ratter-v1";
+const CACHE = "ratter-v2";
 const FILES = ["./", "index.html", "app.js", "dsp.js", "store.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {

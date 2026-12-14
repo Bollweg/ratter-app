@@ -2,7 +2,7 @@
 import * as D from "./dsp.js";
 import * as S from "./store.js";
 
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const DEF = { fmin: 50, fmax: 10000, prom: 10, idleMin: 10, idleDur: 5, maxCut: 30, nper: 16384 };
 const OPS = ["Nut", "Seitenschnitt", "Tasche", "Planen", "Zirkular", "Sonstiges"];
 const RATINGS = { gut: "Sauber", leicht: "Leichte Marken", rattern: "Rattermarken" };
@@ -11,7 +11,9 @@ const VERDICT = {
   rattern: ["bad", "Rattern erkannt"],
   verdacht: ["warn", "Verdacht auf Rattern"],
   stabil: ["good", "Kein Rattern erkannt"],
+  unsicher: ["warn", "Befund unsicher"],
 };
+const HI_N = 0.9; // Vorschläge über 90 % von n max werden markiert
 const STEPS = ["Aufbau", "Leerlauf", "Schnitt", "Auswertung", "Speichern"];
 const RPM = "min⁻¹";
 
@@ -153,7 +155,7 @@ function vLeerlauf() {
     <label class="btn">WAV-Datei laden<input type="file" accept="audio/*,.wav" id="file-idle" hidden></label></div>
   </section>
   <div class="bar"><button class="btn" data-act="back">Zurück</button>
-    <button class="btn ghost" data-act="skipIdle">Ohne Leerlauf</button>
+    <button class="btn ghost" data-act="skipIdle">Ohne Leerlauf (Befund unsicher)</button>
     <button class="btn pri" data-act="next2" ${fresh ? "" : "disabled"}>Weiter</button></div>`;
 }
 
@@ -206,14 +208,18 @@ function peakTable(r, z, pick) {
     }).join("")}</tbody></table></div>`;
 }
 
-function suggBlock(fc, sugg, machine, again) {
+const isHi = (s, m) => m?.nmax > 0 && s.n > HI_N * m.nmax;
+
+function suggBlock(fc, sugg, machine, again, verdict) {
+  if (!fc && verdict === "unsicher") return `<section class="card"><h2>Empfehlung</h2><p>Ohne Leerlaufaufnahme lässt sich Rattern nicht von Spindelgeräusch trennen, daher gibt es keinen Drehzahlvorschlag. Leerlauf aufnehmen und neu messen. Oder im Spektrum einen Peak von Hand als Ratterfrequenz wählen.</p></section>`;
   if (!fc) return `<section class="card"><h2>Empfehlung</h2><p>Der Schnitt läuft stabil. Erhöhe die Schnitttiefe schrittweise und miss erneut, um die Grenze zu finden.</p></section>`;
   if (!sugg.length) return `<section class="card"><h2>Empfehlung</h2><p>Keine stabile Drehzahl im Bereich ${num(machine?.nmin)} bis ${num(machine?.nmax)} ${RPM}. Abhilfe: kürzere Auskragung, Fräser mit ungleicher Teilung, weniger ap oder ae.</p></section>`;
   return `<section class="card"><h2>Stabile Drehzahlen</h2>
     <p class="hint">n = 60 · f<sub>c</sub> / (z · k), auf Soll-Drehzahl umgerechnet. Das kleinste k gibt die größte stabile Zone.</p>
     <div class="scroll"><table class="tbl"><thead><tr><th>k</th><th>Soll-n</th><th>Ist-n</th><th>Vorschub</th></tr></thead><tbody>
-    ${sugg.map((s, i) => `<tr class="${i === 0 ? "best" : ""}"><td>${s.k}</td><td><b>${num(s.n)}</b> ${RPM}</td><td>${num(s.nAct)}</td><td>${s.vf ? num(s.vf) + " mm/min" : "-"}</td></tr>`).join("")}
+    ${sugg.map((s, i) => `<tr class="${i === 0 ? "best" : ""}"><td>${s.k}</td><td><b>${num(s.n)}</b> ${RPM}${isHi(s, machine) ? " ⚠" : ""}</td><td>${num(s.nAct)}</td><td>${s.vf ? num(s.vf) + " mm/min" : "-"}</td></tr>`).join("")}
     </tbody></table></div>
+    ${sugg.some(s => isHi(s, machine)) ? `<p class="hint warn">⚠ Über ${HI_N * 100} % der Maximaldrehzahl (${num(machine.nmax)} ${RPM}): kaum Reserve, Spindel und Lager beachten. Lieber ein größeres k wählen.</p>` : ""}
     ${again ? `<p class="hint">Nachmessung starten mit:</p><div class="row">${sugg.map((s, i) =>
       `<button class="btn sm ${i === 0 ? "pri" : ""}" data-act="again" data-n="${s.n}" data-vf="${s.vf ?? ""}" data-id="${again}">${num(s.n)} ${RPM}</button>`).join("")}</div>` : ""}
     <p class="hint">Läuft es nicht ganz ruhig, 3 bis 5 % höher probieren. Der Vorschub ist mitskaliert, damit der Zahnvorschub gleich bleibt.</p></section>`;
@@ -224,13 +230,14 @@ function vAuswertung() {
   const [cls, label] = VERDICT[r.verdict];
   return `<section class="verdict ${cls}" role="status"><b>${label}</b><span>${r.fc
       ? `Ratterfrequenz ${num(r.fc)} Hz${st.fcManual != null ? " (von Hand gewählt)" : ""}`
+      : r.verdict === "unsicher" ? "Keine Leerlaufaufnahme: Spindelgeräusch lässt sich nicht ausschließen."
       : "Kein nicht-harmonischer Peak über der Schwelle."}</span></section>
     <section class="card"><h2>Kennwerte</h2>${kvBlock(r, d.n, s.z)}</section>
     <section class="card"><div class="head"><h2>Spektrum</h2>${zoomChips()}</div>
       <canvas id="spec" class="chart" data-pick="1"></canvas>
       ${legend()}
       <p class="hint">Tippe auf einen Peak, um ihn als Ratterfrequenz zu setzen.${st.fcManual != null ? ` <button class="link" data-act="fcAuto">Zurück zur Automatik</button>` : ""}</p></section>
-    ${suggBlock(r.fc, r.sugg, m)}
+    ${suggBlock(r.fc, r.sugg, m, null, r.verdict)}
     <section class="card"><h2>Bereich der Aufnahme</h2>
       <canvas id="env" class="chart small"></canvas>
       <div class="grid2">
@@ -249,7 +256,7 @@ function vSpeichern() {
   if (st.saved) {
     const m = st.saved;
     return `<section class="verdict good" role="status"><b>Messung gespeichert</b><span>${esc(s?.name)}, ${num(m.n)} ${RPM}, ${when(m.ts)}</span></section>
-      ${suggBlock(m.fc, m.sugg, getMachine(s?.machineId), m.id)}
+      ${suggBlock(m.fc, m.sugg, getMachine(s?.machineId), m.id, m.verdict)}
       <section class="card"><h2>Wie weiter?</h2><div class="stack">
         <button class="btn" data-act="deeper">Gleiche Drehzahl, andere Schnitttiefe</button>
         <button class="btn" data-act="fresh">Neue Messung</button>
@@ -599,7 +606,7 @@ function draw() {
 /* ---------- Verlauf ---------- */
 
 function setupSugg(s, list) {
-  const hits = list.filter(x => x.fc && x.verdict !== "stabil");
+  const hits = list.filter(x => x.fc && (x.verdict === "rattern" || x.verdict === "verdacht"));
   const fcs = hits.map(x => x.fc), med = D.median(fcs), slip = D.median(hits.map(x => x.slip)) ?? 1;
   const m = getMachine(s?.machineId);
   const sugg = med && s ? D.suggest(med, { z: s.z, slip, nmin: m?.nmin ?? 0, nmax: m?.nmax ?? 1e9, n: 1, vf: null }) : [];
@@ -652,7 +659,7 @@ function vDetail() {
       <div><dt>Oberfläche</dt><dd>${RATINGS[m.rating] ?? "-"}</dd></div><div><dt>f<sub>c</sub></dt><dd>${m.fcManual ? "von Hand" : "automatisch"}</dd></div></dl>
       ${m.note ? `<p class="note">${esc(m.note)}</p>` : ""}</section>
     <section class="card"><div class="head"><h2>Spektrum</h2>${zoomChips()}</div><canvas id="spec" class="chart"></canvas>${legend()}</section>
-    ${suggBlock(m.fc, m.sugg, getMachine(s?.machineId), m.id)}
+    ${suggBlock(m.fc, m.sugg, getMachine(s?.machineId), m.id, m.verdict)}
     <section class="card"><h2>Messung</h2><div class="stack">
       <button class="btn" data-act="template" data-id="${m.id}">Als Vorlage für neue Messung</button>
       <button class="btn danger" data-act="delMeas" data-id="${m.id}">${st.confirm === "m" + m.id ? "Wirklich löschen?" : "Messung löschen"}</button></div></section>`;

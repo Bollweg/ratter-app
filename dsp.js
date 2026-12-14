@@ -138,20 +138,27 @@ export function autoSegment(x, fs) {
   return [Math.max(0, t0), Math.min(dur, t1)];
 }
 
-function idleAt(idle, f) {
+// Hoechster Leerlaufpegel in einem Fenster um f. Die Spindel laeuft unter Last etwas
+// langsamer (Schlupf), daher Mitte mit dem Drehzahlverhaeltnis skalieren und +-1,5 % zulassen.
+export const IDLE_WIN = 0.015;
+export function idleAt(idle, f, ratio = 1, win = IDLE_WIN) {
   if (!idle) return null;
-  const i = Math.round(f / idle.df);
+  const c = f * ratio, last = idle.db.length - 1;
+  const a = Math.max(0, Math.floor(c * (1 - win) / idle.df) - 1);
+  const b = Math.min(last, Math.ceil(c * (1 + win) / idle.df) + 1);
   let m = -Infinity;
-  for (let j = i - 2; j <= i + 2; j++) if (j >= 0 && j < idle.db.length) m = Math.max(m, idle.db[j]);
+  for (let j = a; j <= b; j++) if (idle.db[j] > m) m = idle.db[j];
   return m;
 }
 
 // Gesamtauswertung. p: {n, z, fmin, fmax, prom, idleMin, rotFs?}
+// Ohne Leerlauf bleibt der Befund "unsicher" und es gibt keine automatische Ratterfrequenz.
 export function analyse(cut, idle, p) {
   const f0 = p.n / 60;
   const base = p.rotFs || f0;
   const rot = estimateRot(cut.db, cut.df, base, p.rotFs ? { lo: 0.95, hi: 1.01, fmax: p.fmax } : { fmax: p.fmax });
   const fs = rot.fs, fz = fs * p.z, slip = fs / f0;
+  const ratio = idle && p.rotFs ? p.rotFs / fs : 1;
   const fl = floorDb(cut.db, Math.max(5, Math.round(50 / cut.df)));
   const peaks = findPeaks(cut.db, cut.df, { fmin: p.fmin, fmax: p.fmax, prom: p.prom });
   for (const k of peaks) {
@@ -161,17 +168,23 @@ export function analyse(cut, idle, p) {
     k.harmonic = h >= 1 && Math.abs(k.f - h * fs) <= tol;
     k.tooth = k.harmonic && h % p.z === 0;
     k.above = k.db - fl[k.i];
-    const id = idleAt(idle, k.f);
+    const id = idleAt(idle, k.f, ratio);
     k.overIdle = id === null ? null : k.db - id;
   }
+  // Echter Kandidat: ueber dem Leerlaufpegel (auch im Fenster) und mindestens prom ueber dem Grundrauschen.
+  const real = k => k.overIdle > 0 && k.overIdle >= p.idleMin && k.above >= p.prom;
   const cands = peaks
-    .filter(k => !k.harmonic && (k.overIdle === null || k.overIdle >= p.idleMin))
+    .filter(k => !k.harmonic && (!idle || real(k)))
     .sort((a, b) => b.above - a.above);
   const maxHarm = peaks.filter(k => k.harmonic).reduce((m, k) => Math.max(m, k.above), 0);
-  let verdict = "stabil";
-  if (cands.length) verdict = cands[0].above >= 20 && cands[0].above >= maxHarm - 6 ? "rattern" : "verdacht";
-  markSidebands(cands, cands[0]?.f, fz, cut.df);
-  return { fs, fz, slip, rotMeasured: rot.measured, rotHits: rot.hits, peaks, cands, fc: cands[0]?.f ?? null, verdict };
+  let verdict = "unsicher";
+  if (idle) {
+    verdict = "stabil";
+    if (cands.length) verdict = cands[0].above >= 20 && cands[0].above >= maxHarm - 6 ? "rattern" : "verdacht";
+  }
+  const auto = idle ? cands[0] : null;
+  markSidebands(cands, auto?.f, fz, cut.df);
+  return { fs, fz, slip, rotMeasured: rot.measured, rotHits: rot.hits, peaks, cands, fc: auto?.f ?? null, verdict, idleUsed: !!idle };
 }
 
 // Seitenbaender fc +- m fz gehoeren zur Ratterfrequenz und sind keine eigene Mode.
